@@ -1,13 +1,7 @@
-name: Build Athena AX6600 (VIKINGYFY)
+name: Build Athena AX6600 (GN Debug)
 
 on:
   workflow_dispatch:
-    inputs:
-      ssh:
-        description: '开启 SSH 调试（首次用于查看 preset 或运行 make menuconfig）'
-        required: false
-        default: false
-        type: boolean
 
 jobs:
   build:
@@ -34,6 +28,16 @@ jobs:
           ninja-build p7zip p7zip-full patch pkgconf python3 python3-distutils python3-pyelftools python3-setuptools \
           qemu-utils rsync scons squashfs-tools subversion swig texinfo uglifyjs unzip vim wget xmlto xxd zlib1g-dev zstd
 
+      - name: Check build tools
+        run: |
+          echo "========== clang =========="
+          command -v clang || true
+          clang --version || true
+
+          echo "========== clang++ =========="
+          command -v clang++ || true
+          clang++ --version || true
+
       - name: Clone VIKINGYFY/immortalwrt (owrt branch)
         run: |
           git clone --depth=1 -b owrt https://github.com/VIKINGYFY/immortalwrt.git openwrt
@@ -42,9 +46,13 @@ jobs:
         run: |
           cd openwrt
           ./scripts/feeds update -a
-          rm -rf feeds/packages/devel/gn
+
+          # 保留 GN 源码，暂时不删除
+          # rm -rf feeds/packages/devel/gn
+
           rm -rf feeds/packages/libs/libcronet
           rm -rf feeds/packages/net/naiveproxy
+
           ./scripts/feeds install -a
 
       - name: Load custom .config and files
@@ -52,37 +60,18 @@ jobs:
           if [ -f "$GITHUB_WORKSPACE/.config" ]; then
             cp -f "$GITHUB_WORKSPACE/.config" openwrt/.config
           fi
+
           if [ -d "$GITHUB_WORKSPACE/files" ]; then
             cp -rf "$GITHUB_WORKSPACE/files" openwrt/files
           fi
 
-      - name: SSH via tmate (for menuconfig)
-        if: ${{ inputs.ssh }}
-        uses: mxschmitt/action-tmate@v3
-        timeout-minutes: 30
-
-      - name: Generate .config & download packages
+      - name: Generate .config
         run: |
           cd openwrt
           make defconfig
-          make download -j8
-          find dl -size -1024c -exec ls -l {} \;
-          find dl -size -1024c -exec rm -f {} \;
 
-      - name: Compile firmware
+      - name: Build GN separately
         run: |
           cd openwrt
-          make -j$(nproc) || make -j1 V=s
-
-      - name: Organize output files
-        run: |
-          mkdir -p upload
-          find openwrt/bin/targets -maxdepth 3 -type f -exec cp {} upload/ \;
-          ls -lh upload/
-
-      - name: Upload firmware artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: Athena-AX6600-Firmware
-          path: upload/
-          retention-days: 7
+          make package/feeds/packages/gn/host/compile V=s
+```
