@@ -40,7 +40,10 @@ jobs:
           export PATH="/usr/lib/llvm-18/bin:$PATH"
 
           echo "========== Clang version =========="
+          which clang
           clang --version
+
+          which clang++
           clang++ --version
 
           echo "========== Test C++23 support =========="
@@ -71,6 +74,7 @@ jobs:
         uses: mxschmitt/action-tmate@v3
         timeout-minutes: 30
 
+      - name: Generate .config
         run: |
           cd openwrt
           make defconfig
@@ -79,8 +83,11 @@ jobs:
         run: |
           cd openwrt
 
-          echo "========== Check Clang =========="
+          echo "========== Check actual Clang =========="
+          which clang++
           clang++ --version
+
+          echo "========== Test C++23 support =========="
           clang++ -std=c++23 -x c++ -fsyntax-only /dev/null
 
           echo "========== Check Ninja =========="
@@ -92,18 +99,3 @@ jobs:
 
           echo "========== Build GN =========="
           make package/feeds/packages/gn/host/compile V=s
-
-      - name: Organize output files
-        if: success()
-        run: |
-          mkdir -p upload
-          find openwrt/bin/targets -maxdepth 3 -type f -exec cp {} upload/ \;
-          ls -lh upload/
-
-      - name: Upload firmware artifacts
-        if: success()
-        uses: actions/upload-artifact@v4
-        with:
-          name: Athena-AX6600-Firmware
-          path: upload/
-          retention-days: 7
