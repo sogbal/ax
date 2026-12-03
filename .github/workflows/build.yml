@@ -73,4 +73,17 @@ jobs:
       - name: Build GN separately
         run: |
           cd openwrt
+
+          echo "========== Check system Ninja =========="
+          command -v ninja
+          ninja --version
+
+          echo "========== Link Ninja into OpenWrt staging =========="
+          mkdir -p staging_dir/host/bin
+          ln -sf "$(command -v ninja)" staging_dir/host/bin/ninja
+
+          ls -l staging_dir/host/bin/ninja
+          staging_dir/host/bin/ninja --version
+
+          echo "========== Build GN =========="
           make package/feeds/packages/gn/host/compile V=s
