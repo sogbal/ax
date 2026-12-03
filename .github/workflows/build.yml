@@ -2,12 +2,6 @@ name: Build Athena AX6600 (VIKINGYFY)
 
 on:
   workflow_dispatch:
-    inputs:
-      ssh:
-        description: '开启 SSH 调试（首次用于查看 preset 或运行 make menuconfig）'
-        required: false
-        default: false
-        type: boolean
 
 jobs:
   build:
@@ -20,7 +14,8 @@ jobs:
       - name: Free up disk space
         run: |
           df -h
-          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /usr/local/share/boost /usr/local/.ghcup
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /usr/local/share/boost /usr/local/.ghcup /usr/share/swift
+          sudo docker image prune -af || true
           sudo apt-get clean
           df -h
 
@@ -38,15 +33,8 @@ jobs:
         run: |
           echo "/usr/lib/llvm-18/bin" >> "$GITHUB_PATH"
           export PATH="/usr/lib/llvm-18/bin:$PATH"
-
-          echo "========== Clang version =========="
-          which clang
           clang --version
-
-          which clang++
           clang++ --version
-
-          echo "========== Test C++23 support =========="
           clang++ -std=c++23 -x c++ -fsyntax-only /dev/null
 
       - name: Clone VIKINGYFY/immortalwrt (owrt branch)
@@ -64,38 +52,32 @@ jobs:
           if [ -f "$GITHUB_WORKSPACE/.config" ]; then
             cp -f "$GITHUB_WORKSPACE/.config" openwrt/.config
           fi
-
           if [ -d "$GITHUB_WORKSPACE/files" ]; then
             cp -rf "$GITHUB_WORKSPACE/files" openwrt/files
           fi
 
-      - name: SSH via tmate (for menuconfig)
-        if: ${{ inputs.ssh }}
-        uses: mxschmitt/action-tmate@v3
-        timeout-minutes: 30
-
-      - name: Generate .config
+      - name: Generate .config & download packages
         run: |
           cd openwrt
           make defconfig
+          make download -j8
+          find dl -size -1024c -exec ls -l {} \;
+          find dl -size -1024c -exec rm -f {} \;
 
-      - name: Debug and build GN separately
+      - name: Compile firmware
         run: |
           cd openwrt
+          make -j$(nproc) || make -j1 V=s
 
-          echo "========== Check actual Clang =========="
-          which clang++
-          clang++ --version
+      - name: Organize output files
+        run: |
+          mkdir -p upload
+          find openwrt/bin/targets -maxdepth 3 -type f -exec cp {} upload/ \;
+          ls -lh upload/
 
-          echo "========== Test C++23 support =========="
-          clang++ -std=c++23 -x c++ -fsyntax-only /dev/null
-
-          echo "========== Check Ninja =========="
-          command -v ninja
-          ninja --version
-
-          mkdir -p staging_dir/host/bin
-          ln -sf "$(command -v ninja)" staging_dir/host/bin/ninja
-
-          echo "========== Build GN =========="
-          make package/feeds/packages/gn/host/compile V=s
+      - name: Upload firmware artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: Athena-AX6600-Firmware
+          path: upload/
+          retention-days: 7
