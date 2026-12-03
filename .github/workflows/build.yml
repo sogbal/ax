@@ -1,4 +1,3 @@
-```yaml
 name: Build Athena AX6600 (GN Debug)
 
 on:
