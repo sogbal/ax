@@ -74,4 +74,3 @@ jobs:
         run: |
           cd openwrt
           make package/feeds/packages/gn/host/compile V=s
-```
