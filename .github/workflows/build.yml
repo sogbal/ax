@@ -36,9 +36,8 @@ jobs:
       - name: Add PassWall feeds
         run: |
           cd openwrt
-          # 官方源码默认没有 PassWall，需要把 PassWall 的官方依赖源和插件源加进 feeds
-          echo "src-git passwall_packages https://github.com/xiaorouji/openwrt-passwall-packages.git;main" >> feeds.conf.default
-          echo "src-git passwall https://github.com/xiaorouji/openwrt-passwall.git;main" >> feeds.conf.default
+          echo "src-git passwall_packages https://github.com/Openwrt-Passwall/openwrt-passwall-packages.git;main" >> feeds.conf.default
+          echo "src-git passwall https://github.com/Openwrt-Passwall/openwrt-passwall.git" >> feeds.conf.default
 
       - name: Update and install feeds
         run: |
