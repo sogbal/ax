@@ -1,4 +1,4 @@
-name: Build Athena AX6600 (VIKINGYFY)
+name: Build Athena AX6600 (Official OpenWrt)
 
 on:
   workflow_dispatch:
@@ -23,29 +23,32 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y ack antlr3 asciidoc autoconf automake autopoint binutils bison build-essential \
-          bzip2 ccache clang-18 cmake cpio curl device-tree-compiler fastjar flex gawk gettext gcc-multilib g++-multilib \
+          bzip2 ccache clang cmake cpio curl device-tree-compiler fastjar flex gawk gettext gcc-multilib g++-multilib \
           git gperf haveged help2man intltool libc6-dev-i386 libelf-dev libglib2.0-dev libgmp3-dev libltdl-dev \
           libmpc-dev libmpfr-dev libncurses-dev libpython3-dev libreadline-dev libssl-dev libtool lrzsz msmtp \
           ninja-build p7zip p7zip-full patch pkgconf python3 python3-pyelftools python3-setuptools \
           qemu-utils rsync scons squashfs-tools subversion swig texinfo uglifyjs unzip vim wget xmlto xxd zlib1g-dev zstd
 
-      - name: Select and check Clang 18
+      - name: Clone Official OpenWrt source (main branch)
         run: |
-          echo "/usr/lib/llvm-18/bin" >> "$GITHUB_PATH"
-          export PATH="/usr/lib/llvm-18/bin:$PATH"
-          clang --version
-          clang++ --version
-          clang++ -std=c++23 -x c++ -fsyntax-only /dev/null
+          git clone --depth=1 https://github.com/openwrt/openwrt.git openwrt
 
-      - name: Clone VIKINGYFY/immortalwrt (owrt branch)
+      - name: Add PassWall feeds
         run: |
-          git clone --depth=1 -b owrt https://github.com/VIKINGYFY/immortalwrt.git openwrt
+          cd openwrt
+          # 官方源码默认没有 PassWall，需要把 PassWall 的官方依赖源和插件源加进 feeds
+          echo "src-git passwall_packages https://github.com/xiaorouji/openwrt-passwall-packages.git;main" >> feeds.conf.default
+          echo "src-git passwall https://github.com/xiaorouji/openwrt-passwall.git;main" >> feeds.conf.default
 
       - name: Update and install feeds
         run: |
           cd openwrt
           ./scripts/feeds update -a
           ./scripts/feeds install -a
+
+      - name: Add Argon theme
+        run: |
+          git clone --depth=1 https://github.com/jerrykuku/luci-theme-argon.git openwrt/package/luci-theme-argon
 
       - name: Load custom .config and files
         run: |
@@ -78,6 +81,6 @@ jobs:
       - name: Upload firmware artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: Athena-AX6600-Firmware
+          name: Athena-AX6600-Official-Firmware
           path: upload/
           retention-days: 7
