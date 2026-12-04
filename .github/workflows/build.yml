@@ -65,7 +65,7 @@ jobs:
           ./scripts/feeds install -a
 
 
-       - name: Add Argon theme
+      - name: Add Argon theme
         run: |
           git clone --depth=1 https://github.com/jerrykuku/luci-theme-argon.git openwrt/package/luci-theme-argon
 
