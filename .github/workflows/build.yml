@@ -1,4 +1,4 @@
-name: Build Athena AX6600 (Official OpenWrt)
+name: Build Athena AX6600 (VIKINGYFY No-DDWRT)
 
 on:
   workflow_dispatch:
@@ -17,7 +17,7 @@ jobs:
       - name: Checkout config repo
         uses: actions/checkout@v4
 
-      # 借鉴 Kwrt ①：用专用插件彻底清掉预装大件和 /mnt 下的 swap，腾出最大磁盘空间
+      # 借鉴 Kwrt ①：彻底清理预装大件和 swap，腾出最大空间
       - name: Free disk space
         uses: coder-xiaomo/free-disk-space@main
         with:
@@ -33,18 +33,26 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y ack antlr3 asciidoc autoconf automake autopoint binutils bison build-essential \
-          bzip2 ccache clang cmake cpio curl device-tree-compiler fastjar flex gawk gettext gcc-multilib g++-multilib \
+          bzip2 ccache clang-18 cmake cpio curl device-tree-compiler fastjar flex gawk gettext gcc-multilib g++-multilib \
           git gperf haveged help2man intltool libc6-dev-i386 libelf-dev libglib2.0-dev libgmp3-dev libltdl-dev \
           libmpc-dev libmpfr-dev libncurses-dev libpython3-dev libreadline-dev libssl-dev libtool lrzsz msmtp \
           ninja-build p7zip p7zip-full patch pkgconf python3 python3-pyelftools python3-setuptools \
           qemu-utils rsync scons squashfs-tools subversion swig texinfo uglifyjs unzip vim wget xmlto xxd zlib1g-dev zstd
           sudo apt-get clean
 
-      - name: Clone Official OpenWrt source (main branch)
+      - name: Select and check Clang 18
         run: |
-          git clone --depth=1 https://github.com/openwrt/openwrt.git openwrt
+          echo "/usr/lib/llvm-18/bin" >> "$GITHUB_PATH"
+          export PATH="/usr/lib/llvm-18/bin:$PATH"
+          clang --version
+          clang++ --version
+          clang++ -std=c++23 -x c++ -fsyntax-only /dev/null
 
-      # 借鉴 Kwrt ②：把最占空间的 build_dir 挂到 /mnt 大容量临时盘，彻底防爆盘
+      - name: Clone VIKINGYFY/immortalwrt (owrt branch)
+        run: |
+          git clone --depth=1 -b owrt https://github.com/VIKINGYFY/immortalwrt.git openwrt
+
+      # 借鉴 Kwrt ②：把最占空间的 build_dir 挂到 /mnt 大容量临时盘，防爆盘
       - name: Mount build_dir to /mnt
         run: |
           sudo mkdir -p -m 777 /mnt/openwrt/build_dir openwrt/staging_dir
@@ -52,22 +60,11 @@ jobs:
           ln -s /mnt/openwrt/build_dir openwrt/build_dir
           df -hT
 
-      - name: Add PassWall feeds
-        run: |
-          cd openwrt
-          echo "src-git passwall_packages https://github.com/Openwrt-Passwall/openwrt-passwall-packages.git;main" >> feeds.conf.default
-          echo "src-git passwall https://github.com/Openwrt-Passwall/openwrt-passwall.git" >> feeds.conf.default
-
       - name: Update and install feeds
         run: |
           cd openwrt
           ./scripts/feeds update -a
           ./scripts/feeds install -a
-
-
-      - name: Add Argon theme
-        run: |
-          git clone --depth=1 https://github.com/jerrykuku/luci-theme-argon.git openwrt/package/luci-theme-argon
 
       - name: Load custom .config and files
         run: |
@@ -78,20 +75,22 @@ jobs:
             cp -rf "$GITHUB_WORKSPACE/files" openwrt/files
           fi
 
-      # 借鉴 Kwrt ③：展开配置后，自动砍掉所有未打包进固件（=m）的无关无线驱动，大幅省时
+      # 借鉴 Kwrt ③：展开配置后砍掉未打包进固件（=m）的无关无线驱动，并核对非 ddwrt 微码
       - name: Defconfig and strip unused wireless modules
         run: |
           cd openwrt
           make defconfig
           sed -i '/# Wireless Drivers/,/# end of Wireless Drivers/s/=m$/=n/' .config
           make defconfig
+          echo "=== Check ath11k firmware selection ==="
+          grep "ath11k-firmware" .config || true
 
-      # 借鉴 Kwrt ④：整包缓存交叉编译工具链，第二次及以后编译直接省掉约 1 小时！
+      # 借鉴 Kwrt ④：整包缓存交叉编译工具链，下次再编省约 1 小时
       - name: Cache toolchain
         uses: stupidloud/cachewrtbuild@main
         with:
           ccache: 'false'
-          mixkey: 'qualcommax_ipq60xx'
+          mixkey: 'vikingyfy_qualcommax_ipq60xx'
           clean: ${{ inputs.nocache }}
           prefix: ${{ github.workspace }}/openwrt
 
@@ -102,7 +101,7 @@ jobs:
           find dl -size -1024c -exec ls -l {} \;
           find dl -size -1024c -exec rm -f {} \;
 
-      # 借鉴 Kwrt ⑤：多线程失败时把日志写进后台文件，只在彻底失败时输出最后 80 行防浏览器卡死；并精简工具链减小缓存体积
+      # 借鉴 Kwrt ⑤：多线程失败时把日志写进后台文件，彻底失败再打印最后 80 行防浏览器卡死；并精简缓存体积
       - name: Compile the firmware
         run: |
           cd openwrt
@@ -121,6 +120,6 @@ jobs:
       - name: Upload firmware artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: Athena-AX6600-Official-Firmware
+          name: Athena-AX6600-VIKINGYFY-NoDDWRT
           path: upload/
           retention-days: 7
