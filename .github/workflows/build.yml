@@ -2,6 +2,12 @@ name: Build Athena AX6600 (Official OpenWrt)
 
 on:
   workflow_dispatch:
+    inputs:
+      nocache:
+        description: '清理缓存重新全量编译工具链（平时保持 false 即可）'
+        required: false
+        default: false
+        type: boolean
 
 jobs:
   build:
@@ -11,13 +17,17 @@ jobs:
       - name: Checkout config repo
         uses: actions/checkout@v4
 
-      - name: Free up disk space
-        run: |
-          df -h
-          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /usr/local/share/boost /usr/local/.ghcup /usr/share/swift
-          sudo docker image prune -af || true
-          sudo apt-get clean
-          df -h
+      # 借鉴 Kwrt ①：用专用插件彻底清掉预装大件和 /mnt 下的 swap，腾出最大磁盘空间
+      - name: Free disk space
+        uses: coder-xiaomo/free-disk-space@main
+        with:
+          tool-cache: false
+          android: true
+          dotnet: true
+          haskell: true
+          large-packages: true
+          docker-images: true
+          swap-storage: true
 
       - name: Install build dependencies
         run: |
@@ -28,10 +38,19 @@ jobs:
           libmpc-dev libmpfr-dev libncurses-dev libpython3-dev libreadline-dev libssl-dev libtool lrzsz msmtp \
           ninja-build p7zip p7zip-full patch pkgconf python3 python3-pyelftools python3-setuptools \
           qemu-utils rsync scons squashfs-tools subversion swig texinfo uglifyjs unzip vim wget xmlto xxd zlib1g-dev zstd
+          sudo apt-get clean
 
       - name: Clone Official OpenWrt source (main branch)
         run: |
           git clone --depth=1 https://github.com/openwrt/openwrt.git openwrt
+
+      # 借鉴 Kwrt ②：把最占空间的 build_dir 挂到 /mnt 大容量临时盘，彻底防爆盘
+      - name: Mount build_dir to /mnt
+        run: |
+          sudo mkdir -p -m 777 /mnt/openwrt/build_dir openwrt/staging_dir
+          rm -rf openwrt/build_dir
+          ln -s /mnt/openwrt/build_dir openwrt/build_dir
+          df -hT
 
       - name: Add PassWall feeds
         run: |
@@ -45,9 +64,10 @@ jobs:
           ./scripts/feeds update -a
           ./scripts/feeds install -a
 
-      - name: Add Argon theme
-        run: |
-          git clone --depth=1 https://github.com/jerrykuku/luci-theme-argon.git openwrt/package/luci-theme-argon
+      # 如需加上 Argon 主题，把下面这 4 行的 # 井号注释去掉即可（并在 .config 里加上 CONFIG_PACKAGE_luci-theme-argon=y）
+       - name: Add Argon theme
+         run: |
+           git clone --depth=1 https://github.com/jerrykuku/luci-theme-argon.git openwrt/package/luci-theme-argon
 
       - name: Load custom .config and files
         run: |
@@ -58,18 +78,39 @@ jobs:
             cp -rf "$GITHUB_WORKSPACE/files" openwrt/files
           fi
 
-      - name: Generate .config & download packages
+      # 借鉴 Kwrt ③：展开配置后，自动砍掉所有未打包进固件（=m）的无关无线驱动，大幅省时
+      - name: Defconfig and strip unused wireless modules
         run: |
           cd openwrt
           make defconfig
+          sed -i '/# Wireless Drivers/,/# end of Wireless Drivers/s/=m$/=n/' .config
+          make defconfig
+
+      # 借鉴 Kwrt ④：整包缓存交叉编译工具链，第二次及以后编译直接省掉约 1 小时！
+      - name: Cache toolchain
+        uses: stupidloud/cachewrtbuild@main
+        with:
+          ccache: 'false'
+          mixkey: 'qualcommax_ipq60xx'
+          clean: ${{ inputs.nocache }}
+          prefix: ${{ github.workspace }}/openwrt
+
+      - name: Download packages
+        run: |
+          cd openwrt
           make download -j8
           find dl -size -1024c -exec ls -l {} \;
           find dl -size -1024c -exec rm -f {} \;
 
-      - name: Compile firmware
+      # 借鉴 Kwrt ⑤：多线程失败时把日志写进后台文件，只在彻底失败时输出最后 80 行防浏览器卡死；并精简工具链减小缓存体积
+      - name: Compile the firmware
         run: |
           cd openwrt
-          make -j$(nproc) || make -j1 V=s
+          df -hT
+          make -j$(($(nproc)+1)) || { log=$(mktemp); make -j1 V=s &>$log; } || { tail -80 $log; df -hT; exit 1; }
+          rm -rf staging_dir/toolchain-*/bin/*openwrt-linux-musl-lto-dump
+          rm -rf staging_dir/toolchain-*/initial
+          df -hT
 
       - name: Organize output files
         run: |
