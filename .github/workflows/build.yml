@@ -66,8 +66,8 @@ jobs:
 
 
        - name: Add Argon theme
-         run: |
-           git clone --depth=1 https://github.com/jerrykuku/luci-theme-argon.git openwrt/package/luci-theme-argon
+        run: |
+          git clone --depth=1 https://github.com/jerrykuku/luci-theme-argon.git openwrt/package/luci-theme-argon
 
       - name: Load custom .config and files
         run: |
