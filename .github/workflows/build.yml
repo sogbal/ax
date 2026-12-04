@@ -64,7 +64,7 @@ jobs:
           ./scripts/feeds update -a
           ./scripts/feeds install -a
 
-      # 如需加上 Argon 主题，把下面这 4 行的 # 井号注释去掉即可（并在 .config 里加上 CONFIG_PACKAGE_luci-theme-argon=y）
+
        - name: Add Argon theme
          run: |
            git clone --depth=1 https://github.com/jerrykuku/luci-theme-argon.git openwrt/package/luci-theme-argon
