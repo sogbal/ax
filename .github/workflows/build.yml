@@ -51,53 +51,61 @@ jobs:
       - name: Backport jdcloud,re-cs-02 from main
         run: |
           cd openwrt
-          if grep -rq "re-cs-02" target/linux/qualcommax/; then
-            echo "当前版本已包含 jdcloud,re-cs-02，无需回移植。"
+          if grep -q "jdcloud_re-cs-02" target/linux/qualcommax/image/ipq60xx.mk; then
+            echo "当前版本已包含 jdcloud_re-cs-02，无需回移植。"
           else
             git remote add upstream-main https://github.com/openwrt/openwrt.git
             git fetch --filter=blob:none upstream-main main
-            COMMITS=$(git log --reverse --format="%H" upstream-main/main --grep="re-cs-02" -- "*re-cs-02*" "target/linux/qualcommax/" | awk '!seen[$0]++')
-            if [ -z "$COMMITS" ]; then
-              COMMITS=$(git log --reverse --format="%H" upstream-main/main --grep="re-cs-02")
+            RAW_COMMITS=$(
+              {
+                git log --format="%H" upstream-main/main -- "*re-cs-02*"
+                git log --format="%H" -i --grep="re-cs-02" upstream-main/main -- target/linux/qualcommax/
+                git log --format="%H" -S "jdcloud_re-cs-02" upstream-main/main -- target/linux/qualcommax/
+              } | sort -u
+            )
+            if [ -z "$RAW_COMMITS" ]; then
+              echo "::error::未在 main 分支找到 jdcloud_re-cs-02 相关提交！"
+              exit 1
             fi
+            COMMITS=$(git log --reverse --no-walk --format="%H" $RAW_COMMITS)
             echo "准备移植以下提交："
             git log --oneline --no-walk $COMMITS
             git config user.name "github-actions"
             git config user.email "actions@github.com"
             if ! git cherry-pick $COMMITS; then
-              echo "::error::cherry-pick 发生冲突，请查看下方冲突详情并改用 patches/ 补丁："
+              echo "::error::cherry-pick 发生冲突，请复制下方信息给我做成 patches/ 补丁："
               git status
               git diff
               exit 1
             fi
           fi
-
-      - name: Apply custom patches (if any)
-        run: |
-          if [ -d "$GITHUB_WORKSPACE/patches" ] && [ -n "$(ls -A "$GITHUB_WORKSPACE/patches"/*.patch 2>/dev/null)" ]; then
-            cd openwrt
-            for p in "$GITHUB_WORKSPACE/patches"/*.patch; do
-              echo "Applying $p"
-              git apply --whitespace=nowarn "$p"
-            done
+          if ! grep -q "jdcloud_re-cs-02" target/linux/qualcommax/image/ipq60xx.mk; then
+            echo "::error::ipq60xx.mk 中仍未找到 jdcloud_re-cs-02，终止编译！"
+            exit 1
           fi
 
-      - name: Extract VIKINGYFY reference for factory.bin & overlay
+      - name: Patch jdcloud_re-cs-02 to build squashfs-factory.bin
         run: |
-          mkdir -p upload
-          git clone --depth=1 https://github.com/VIKINGYFY/immortalwrt.git /tmp/vikingyfy || true
-          {
-            echo "=== target/linux/qualcommax/image/ipq60xx.mk (jdcloud_re-cs-02 & factory) ==="
-            grep -n -C 25 -E "jdcloud_re-cs-02|factory\.bin|emmc-gpt|append-kernel" /tmp/vikingyfy/target/linux/qualcommax/image/ipq60xx.mk 2>/dev/null || true
-            echo "=== target/linux/qualcommax/image/Makefile ==="
-            cat /tmp/vikingyfy/target/linux/qualcommax/image/Makefile 2>/dev/null || true
-            echo "=== target/linux/qualcommax/base-files/lib/upgrade/platform.sh ==="
-            cat /tmp/vikingyfy/target/linux/qualcommax/base-files/lib/upgrade/platform.sh 2>/dev/null || true
-            echo "=== fstools patches ==="
-            ls -la /tmp/vikingyfy/package/system/fstools/patches/ 2>/dev/null || true
-            head -n 80 /tmp/vikingyfy/package/system/fstools/patches/* 2>/dev/null || true
-          } > upload/vikingyfy-reference.txt
-          rm -rf /tmp/vikingyfy
+          cd openwrt
+          python3 - << 'EOF'
+          import re
+          from pathlib import Path
+
+          p = Path("target/linux/qualcommax/image/ipq60xx.mk")
+          text = p.read_text()
+          m = re.search(r'(define Device/jdcloud_re-cs-02\n)(.*?)(endef)', text, re.S)
+          assert m, "未找到 define Device/jdcloud_re-cs-02"
+          body = m.group(2)
+          if "KERNEL_SIZE" not in body:
+              body += "\tKERNEL_SIZE := 6144k\n"
+          if "IMAGES += factory.bin" not in body and "factory.bin" not in body:
+              body += "\tIMAGES += factory.bin\n"
+          if "IMAGE/factory.bin" not in body:
+              body += "\tIMAGE/factory.bin := append-kernel | pad-to $$(KERNEL_SIZE) | append-rootfs | append-metadata\n"
+          p.write_text(text[:m.start()] + m.group(1) + body + m.group(3) + text[m.end():])
+          print("=== 修改后的 Device/jdcloud_re-cs-02 ===")
+          print(m.group(1) + body + m.group(3))
+          EOF
 
       - name: Mount build_dir to /mnt
         run: |
@@ -106,21 +114,12 @@ jobs:
           ln -s /mnt/openwrt/build_dir openwrt/build_dir
           df -hT
 
-      - name: Add PassWall feeds
-        run: |
-          cd openwrt
-          echo "src-git passwall_packages https://github.com/Openwrt-Passwall/openwrt-passwall-packages.git;main" >> feeds.conf.default
-          echo "src-git passwall https://github.com/Openwrt-Passwall/openwrt-passwall.git;main" >> feeds.conf.default
-
       - name: Update and install feeds
         run: |
           cd openwrt
           ./scripts/feeds update -a
           ./scripts/feeds install -a
-
-      - name: Add Argon theme
-        run: |
-          git clone --depth=1 -b master https://github.com/jerrykuku/luci-theme-argon.git openwrt/package/luci-theme-argon
+          ./scripts/feeds uninstall luci-app-weechat prosody || true
 
       - name: Load custom .config and files
         run: |
@@ -137,8 +136,12 @@ jobs:
           make defconfig
           sed -i '/# Wireless Drivers/,/# end of Wireless Drivers/s/=m$/=n/' .config
           make defconfig
+          if ! grep -q "CONFIG_TARGET_qualcommax_ipq60xx_DEVICE_jdcloud_re-cs-02=y" .config; then
+            echo "::error::.config 中 jdcloud_re-cs-02 未生效，已阻止错误编译！"
+            exit 1
+          fi
           echo "=== 关键配置核对 ==="
-          grep -E "DEVICE_jdcloud_re-cs-02|kmod-ath11k|ath11k-firmware|dnsmasq|luci-app-passwall|luci-app-filemanager|luci-theme-argon|kmod-usb-net-rndis|kmod-usb-net-cdc-ncm|kmod-ipt-nat6|kmod-nft-nat|losetup|f2fs-tools|e2fsprogs" .config || true
+          grep -E "DEVICE_jdcloud_re-cs-02|kmod-ath11k|ath11k-firmware|luci-app-filemanager|losetup|f2fs-tools|e2fsprogs" .config || true
 
       - name: Cache toolchain
         uses: stupidloud/cachewrtbuild@main
