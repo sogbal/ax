@@ -1,8 +1,13 @@
-name: Build Athena AX6600 (VIKINGYFY No-DDWRT)
+name: Build Athena AX6600 (OpenWrt 25.12.6)
 
 on:
   workflow_dispatch:
     inputs:
+      openwrt_ref:
+        description: 'OpenWrt Tag 或分支名（默认 v25.12.6）'
+        required: true
+        default: 'v25.12.6'
+        type: string
       nocache:
         description: '清理缓存重新全量编译工具链（平时保持 false 即可）'
         required: false
@@ -17,7 +22,6 @@ jobs:
       - name: Checkout config repo
         uses: actions/checkout@v4
 
-      # 借鉴 Kwrt ①：彻底清理预装大件和 swap，腾出最大空间
       - name: Free disk space
         uses: coder-xiaomo/free-disk-space@main
         with:
@@ -33,26 +37,68 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y ack antlr3 asciidoc autoconf automake autopoint binutils bison build-essential \
-          bzip2 ccache clang-18 cmake cpio curl device-tree-compiler fastjar flex gawk gettext gcc-multilib g++-multilib \
+          bzip2 ccache clang cmake cpio curl device-tree-compiler fastjar flex gawk gettext gcc-multilib g++-multilib \
           git gperf haveged help2man intltool libc6-dev-i386 libelf-dev libglib2.0-dev libgmp3-dev libltdl-dev \
           libmpc-dev libmpfr-dev libncurses-dev libpython3-dev libreadline-dev libssl-dev libtool lrzsz msmtp \
           ninja-build p7zip p7zip-full patch pkgconf python3 python3-pyelftools python3-setuptools \
           qemu-utils rsync scons squashfs-tools subversion swig texinfo uglifyjs unzip vim wget xmlto xxd zlib1g-dev zstd
           sudo apt-get clean
 
-      - name: Select and check Clang 18
+      - name: Clone OpenWrt (${{ inputs.openwrt_ref }})
         run: |
-          echo "/usr/lib/llvm-18/bin" >> "$GITHUB_PATH"
-          export PATH="/usr/lib/llvm-18/bin:$PATH"
-          clang --version
-          clang++ --version
-          clang++ -std=c++23 -x c++ -fsyntax-only /dev/null
+          git clone --filter=blob:none -b "${{ inputs.openwrt_ref }}" https://github.com/openwrt/openwrt.git openwrt
 
-      - name: Clone VIKINGYFY/immortalwrt (owrt branch)
+      - name: Backport jdcloud,re-cs-02 from main
         run: |
-          git clone --depth=1 -b owrt https://github.com/VIKINGYFY/immortalwrt.git openwrt
+          cd openwrt
+          if grep -rq "re-cs-02" target/linux/qualcommax/; then
+            echo "当前版本已包含 jdcloud,re-cs-02，无需回移植。"
+          else
+            git remote add upstream-main https://github.com/openwrt/openwrt.git
+            git fetch --filter=blob:none upstream-main main
+            COMMITS=$(git log --reverse --format="%H" upstream-main/main --grep="re-cs-02" -- "*re-cs-02*" "target/linux/qualcommax/" | awk '!seen[$0]++')
+            if [ -z "$COMMITS" ]; then
+              COMMITS=$(git log --reverse --format="%H" upstream-main/main --grep="re-cs-02")
+            fi
+            echo "准备移植以下提交："
+            git log --oneline --no-walk $COMMITS
+            git config user.name "github-actions"
+            git config user.email "actions@github.com"
+            if ! git cherry-pick $COMMITS; then
+              echo "::error::cherry-pick 发生冲突，请查看下方冲突详情并改用 patches/ 补丁："
+              git status
+              git diff
+              exit 1
+            fi
+          fi
 
-      # 借鉴 Kwrt ②：把最占空间的 build_dir 挂到 /mnt 大容量临时盘，防爆盘
+      - name: Apply custom patches (if any)
+        run: |
+          if [ -d "$GITHUB_WORKSPACE/patches" ] && [ -n "$(ls -A "$GITHUB_WORKSPACE/patches"/*.patch 2>/dev/null)" ]; then
+            cd openwrt
+            for p in "$GITHUB_WORKSPACE/patches"/*.patch; do
+              echo "Applying $p"
+              git apply --whitespace=nowarn "$p"
+            done
+          fi
+
+      - name: Extract VIKINGYFY reference for factory.bin & overlay
+        run: |
+          mkdir -p upload
+          git clone --depth=1 https://github.com/VIKINGYFY/immortalwrt.git /tmp/vikingyfy || true
+          {
+            echo "=== target/linux/qualcommax/image/ipq60xx.mk (jdcloud_re-cs-02 & factory) ==="
+            grep -n -C 25 -E "jdcloud_re-cs-02|factory\.bin|emmc-gpt|append-kernel" /tmp/vikingyfy/target/linux/qualcommax/image/ipq60xx.mk 2>/dev/null || true
+            echo "=== target/linux/qualcommax/image/Makefile ==="
+            cat /tmp/vikingyfy/target/linux/qualcommax/image/Makefile 2>/dev/null || true
+            echo "=== target/linux/qualcommax/base-files/lib/upgrade/platform.sh ==="
+            cat /tmp/vikingyfy/target/linux/qualcommax/base-files/lib/upgrade/platform.sh 2>/dev/null || true
+            echo "=== fstools patches ==="
+            ls -la /tmp/vikingyfy/package/system/fstools/patches/ 2>/dev/null || true
+            head -n 80 /tmp/vikingyfy/package/system/fstools/patches/* 2>/dev/null || true
+          } > upload/vikingyfy-reference.txt
+          rm -rf /tmp/vikingyfy
+
       - name: Mount build_dir to /mnt
         run: |
           sudo mkdir -p -m 777 /mnt/openwrt/build_dir openwrt/staging_dir
@@ -60,11 +106,21 @@ jobs:
           ln -s /mnt/openwrt/build_dir openwrt/build_dir
           df -hT
 
+      - name: Add PassWall feeds
+        run: |
+          cd openwrt
+          echo "src-git passwall_packages https://github.com/Openwrt-Passwall/openwrt-passwall-packages.git;main" >> feeds.conf.default
+          echo "src-git passwall https://github.com/Openwrt-Passwall/openwrt-passwall.git;main" >> feeds.conf.default
+
       - name: Update and install feeds
         run: |
           cd openwrt
           ./scripts/feeds update -a
           ./scripts/feeds install -a
+
+      - name: Add Argon theme
+        run: |
+          git clone --depth=1 -b master https://github.com/jerrykuku/luci-theme-argon.git openwrt/package/luci-theme-argon
 
       - name: Load custom .config and files
         run: |
@@ -75,22 +131,20 @@ jobs:
             cp -rf "$GITHUB_WORKSPACE/files" openwrt/files
           fi
 
-      # 借鉴 Kwrt ③：展开配置后砍掉未打包进固件（=m）的无关无线驱动，并核对非 ddwrt 微码
-      - name: Defconfig and strip unused wireless modules
+      - name: Defconfig and verify key packages
         run: |
           cd openwrt
           make defconfig
           sed -i '/# Wireless Drivers/,/# end of Wireless Drivers/s/=m$/=n/' .config
           make defconfig
-          echo "=== Check ath11k firmware selection ==="
-          grep "ath11k-firmware" .config || true
+          echo "=== 关键配置核对 ==="
+          grep -E "DEVICE_jdcloud_re-cs-02|kmod-ath11k|ath11k-firmware|dnsmasq|luci-app-passwall|luci-app-filemanager|luci-theme-argon|kmod-usb-net-rndis|kmod-usb-net-cdc-ncm|kmod-ipt-nat6|kmod-nft-nat|losetup|f2fs-tools|e2fsprogs" .config || true
 
-      # 借鉴 Kwrt ④：整包缓存交叉编译工具链，下次再编省约 1 小时
       - name: Cache toolchain
         uses: stupidloud/cachewrtbuild@main
         with:
           ccache: 'false'
-          mixkey: 'vikingyfy_qualcommax_ipq60xx'
+          mixkey: 'qualcommax_ipq60xx_25_12'
           clean: ${{ inputs.nocache }}
           prefix: ${{ github.workspace }}/openwrt
 
@@ -101,7 +155,6 @@ jobs:
           find dl -size -1024c -exec ls -l {} \;
           find dl -size -1024c -exec rm -f {} \;
 
-      # 借鉴 Kwrt ⑤：多线程失败时把日志写进后台文件，彻底失败再打印最后 80 行防浏览器卡死；并精简缓存体积
       - name: Compile the firmware
         run: |
           cd openwrt
@@ -111,15 +164,24 @@ jobs:
           rm -rf staging_dir/toolchain-*/initial
           df -hT
 
-      - name: Organize output files
+      - name: Check 6MB 0:HLOS kernel limit and organize outputs
         run: |
           mkdir -p upload
           find openwrt/bin/targets -maxdepth 3 -type f -exec cp {} upload/ \;
+          SYSUP=$(ls upload/*jdcloud_re-cs-02-squashfs-sysupgrade.bin | head -n1)
+          if [ -n "$SYSUP" ]; then
+            KSIZE=$(tar -tvf "$SYSUP" | awk '/\/kernel$/ {print $3}')
+            echo "Kernel size inside sysupgrade: ${KSIZE} bytes (0:HLOS limit: 6291456 bytes)"
+            if [ -n "$KSIZE" ] && [ "$KSIZE" -gt 6291456 ]; then
+              echo "::error::内核体积 (${KSIZE} 字节) 超过 0:HLOS 6MB (6291456 字节) 限制！"
+              exit 1
+            fi
+          fi
           ls -lh upload/
 
       - name: Upload firmware artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: Athena-AX6600-VIKINGYFY-NoDDWRT
+          name: Athena-AX6600-25.12.6-Firmware
           path: upload/
           retention-days: 7
