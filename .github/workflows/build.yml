@@ -1,190 +1,46 @@
-name: Build Athena AX6600 (OpenWrt 25.12.6)
+name: Extract RE-CS-02 Backport Info
 
 on:
   workflow_dispatch:
-    inputs:
-      openwrt_ref:
-        description: 'OpenWrt Tag 或分支名（默认 v25.12.6）'
-        required: true
-        default: 'v25.12.6'
-        type: string
-      nocache:
-        description: '清理缓存重新全量编译工具链（平时保持 false 即可）'
-        required: false
-        default: false
-        type: boolean
 
 jobs:
-  build:
+  extract:
     runs-on: ubuntu-24.04
-
     steps:
-      - name: Checkout config repo
-        uses: actions/checkout@v4
-
-      - name: Free disk space
-        uses: coder-xiaomo/free-disk-space@main
-        with:
-          tool-cache: false
-          android: true
-          dotnet: true
-          haskell: true
-          large-packages: true
-          docker-images: true
-          swap-storage: true
-
-      - name: Install build dependencies
+      - name: Clone OpenWrt v25.12.6 & fetch main
         run: |
-          sudo apt-get update
-          sudo apt-get install -y ack antlr3 asciidoc autoconf automake autopoint binutils bison build-essential \
-          bzip2 ccache clang cmake cpio curl device-tree-compiler fastjar flex gawk gettext gcc-multilib g++-multilib \
-          git gperf haveged help2man intltool libc6-dev-i386 libelf-dev libglib2.0-dev libgmp3-dev libltdl-dev \
-          libmpc-dev libmpfr-dev libncurses-dev libpython3-dev libreadline-dev libssl-dev libtool lrzsz msmtp \
-          ninja-build p7zip p7zip-full patch pkgconf python3 python3-pyelftools python3-setuptools \
-          qemu-utils rsync scons squashfs-tools subversion swig texinfo uglifyjs unzip vim wget xmlto xxd zlib1g-dev zstd
-          sudo apt-get clean
-
-      - name: Clone OpenWrt (${{ inputs.openwrt_ref }})
-        run: |
-          git clone --filter=blob:none -b "${{ inputs.openwrt_ref }}" https://github.com/openwrt/openwrt.git openwrt
-
-      - name: Backport jdcloud,re-cs-02 from main
-        run: |
+          git clone --filter=blob:none -b v25.12.6 https://github.com/openwrt/openwrt.git openwrt
           cd openwrt
-          if grep -q "jdcloud_re-cs-02" target/linux/qualcommax/image/ipq60xx.mk; then
-            echo "当前版本已包含 jdcloud_re-cs-02，无需回移植。"
-          else
-            git remote add upstream-main https://github.com/openwrt/openwrt.git
-            git fetch --filter=blob:none upstream-main main
-            RAW_COMMITS=$(
-              {
-                git log --format="%H" upstream-main/main -- "*re-cs-02*"
-                git log --format="%H" -i --grep="re-cs-02" upstream-main/main -- target/linux/qualcommax/
-                git log --format="%H" -S "jdcloud_re-cs-02" upstream-main/main -- target/linux/qualcommax/
-              } | sort -u
-            )
-            if [ -z "$RAW_COMMITS" ]; then
-              echo "::error::未在 main 分支找到 jdcloud_re-cs-02 相关提交！"
-              exit 1
-            fi
-            COMMITS=$(git log --reverse --no-walk --format="%H" $RAW_COMMITS)
-            echo "准备移植以下提交："
-            git log --oneline --no-walk $COMMITS
-            git config user.name "github-actions"
-            git config user.email "actions@github.com"
-            if ! git cherry-pick $COMMITS; then
-              echo "::error::cherry-pick 发生冲突，请复制下方信息给我做成 patches/ 补丁："
-              git status
-              git diff
-              exit 1
-            fi
-          fi
-          if ! grep -q "jdcloud_re-cs-02" target/linux/qualcommax/image/ipq60xx.mk; then
-            echo "::error::ipq60xx.mk 中仍未找到 jdcloud_re-cs-02，终止编译！"
-            exit 1
-          fi
+          git remote add upstream-main https://github.com/openwrt/openwrt.git
+          git fetch --filter=blob:none upstream-main main
 
-      - name: Patch jdcloud_re-cs-02 to build squashfs-factory.bin
-        run: |
-          cd openwrt
-          python3 - << 'EOF'
-          import re
-          from pathlib import Path
-
-          p = Path("target/linux/qualcommax/image/ipq60xx.mk")
-          text = p.read_text()
-          m = re.search(r'(define Device/jdcloud_re-cs-02\n)(.*?)(endef)', text, re.S)
-          assert m, "未找到 define Device/jdcloud_re-cs-02"
-          body = m.group(2)
-          if "KERNEL_SIZE" not in body:
-              body += "\tKERNEL_SIZE := 6144k\n"
-          if "IMAGES += factory.bin" not in body and "factory.bin" not in body:
-              body += "\tIMAGES += factory.bin\n"
-          if "IMAGE/factory.bin" not in body:
-              body += "\tIMAGE/factory.bin := append-kernel | pad-to $$(KERNEL_SIZE) | append-rootfs | append-metadata\n"
-          p.write_text(text[:m.start()] + m.group(1) + body + m.group(3) + text[m.end():])
-          print("=== 修改后的 Device/jdcloud_re-cs-02 ===")
-          print(m.group(1) + body + m.group(3))
-          EOF
-
-      - name: Mount build_dir to /mnt
-        run: |
-          sudo mkdir -p -m 777 /mnt/openwrt/build_dir openwrt/staging_dir
-          rm -rf openwrt/build_dir
-          ln -s /mnt/openwrt/build_dir openwrt/build_dir
-          df -hT
-
-      - name: Update and install feeds
-        run: |
-          cd openwrt
-          ./scripts/feeds update -a
-          ./scripts/feeds install -a
-          ./scripts/feeds uninstall luci-app-weechat prosody || true
-
-      - name: Load custom .config and files
-        run: |
-          if [ -f "$GITHUB_WORKSPACE/.config" ]; then
-            cp -f "$GITHUB_WORKSPACE/.config" openwrt/.config
-          fi
-          if [ -d "$GITHUB_WORKSPACE/files" ]; then
-            cp -rf "$GITHUB_WORKSPACE/files" openwrt/files
-          fi
-
-      - name: Defconfig and verify key packages
-        run: |
-          cd openwrt
-          make defconfig
-          sed -i '/# Wireless Drivers/,/# end of Wireless Drivers/s/=m$/=n/' .config
-          make defconfig
-          if ! grep -q "CONFIG_TARGET_qualcommax_ipq60xx_DEVICE_jdcloud_re-cs-02=y" .config; then
-            echo "::error::.config 中 jdcloud_re-cs-02 未生效，已阻止错误编译！"
-            exit 1
-          fi
-          echo "=== 关键配置核对 ==="
-          grep -E "DEVICE_jdcloud_re-cs-02|kmod-ath11k|ath11k-firmware|luci-app-filemanager|losetup|f2fs-tools|e2fsprogs" .config || true
-
-      - name: Cache toolchain
-        uses: stupidloud/cachewrtbuild@main
-        with:
-          ccache: 'false'
-          mixkey: 'qualcommax_ipq60xx_25_12'
-          clean: ${{ inputs.nocache }}
-          prefix: ${{ github.workspace }}/openwrt
-
-      - name: Download packages
-        run: |
-          cd openwrt
-          make download -j8
-          find dl -size -1024c -exec ls -l {} \;
-          find dl -size -1024c -exec rm -f {} \;
-
-      - name: Compile the firmware
-        run: |
-          cd openwrt
-          df -hT
-          make -j$(($(nproc)+1)) || { log=$(mktemp); make -j1 V=s &>$log; } || { tail -80 $log; df -hT; exit 1; }
-          rm -rf staging_dir/toolchain-*/bin/*openwrt-linux-musl-lto-dump
-          rm -rf staging_dir/toolchain-*/initial
-          df -hT
-
-      - name: Check 6MB 0:HLOS kernel limit and organize outputs
+      - name: Dump exact commit diffs & v25.12.6 context
         run: |
           mkdir -p upload
-          find openwrt/bin/targets -maxdepth 3 -type f -exec cp {} upload/ \;
-          SYSUP=$(ls upload/*jdcloud_re-cs-02-squashfs-sysupgrade.bin | head -n1)
-          if [ -n "$SYSUP" ]; then
-            KSIZE=$(tar -tvf "$SYSUP" | awk '/\/kernel$/ {print $3}')
-            echo "Kernel size inside sysupgrade: ${KSIZE} bytes (0:HLOS limit: 6291456 bytes)"
-            if [ -n "$KSIZE" ] && [ "$KSIZE" -gt 6291456 ]; then
-              echo "::error::内核体积 (${KSIZE} 字节) 超过 0:HLOS 6MB (6291456 字节) 限制！"
-              exit 1
-            fi
-          fi
-          ls -lh upload/
+          cd openwrt
+          {
+            echo "=== 53a8e7b2d4 stat ==="
+            git show --stat 53a8e7b2d4
+            echo "=== 53a8e7b2d4 key diffs ==="
+            git show 53a8e7b2d4 -- \
+              package/firmware/ipq-wifi/Makefile \
+              target/linux/qualcommax/image/ipq60xx.mk \
+              target/linux/qualcommax/ipq60xx/base-files/
+            echo "=== 53a8e7b2d4 ipq60xx.mk jdcloud context ==="
+            git show 53a8e7b2d4:target/linux/qualcommax/image/ipq60xx.mk | grep -n -C 15 "jdcloud" || true
+            echo "=== 1bc88365e0 (platform_copy_config) ==="
+            git show 1bc88365e0
+            echo "=== v25.12.6 target/linux/qualcommax/image/Makefile ==="
+            cat target/linux/qualcommax/image/Makefile
+            echo "=== v25.12.6 ipq60xx.mk jdcloud check ==="
+            grep -n -C 10 "jdcloud" target/linux/qualcommax/image/ipq60xx.mk || echo "NO_JDCLOUD_IN_25_12_6"
+            echo "=== v25.12.6 platform.sh tail ==="
+            tail -n 60 target/linux/qualcommax/ipq60xx/base-files/lib/upgrade/platform.sh
+          } > ../upload/backport-info.txt
 
-      - name: Upload firmware artifacts
+      - name: Upload info
         uses: actions/upload-artifact@v4
         with:
-          name: Athena-AX6600-25.12.6-Firmware
-          path: upload/
-          retention-days: 7
+          name: backport-info
+          path: upload/backport-info.txt
+          retention-days: 1
