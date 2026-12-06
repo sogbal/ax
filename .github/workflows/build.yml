@@ -1,4 +1,4 @@
-name: Build Athena AX6600 (OpenWrt 25.12.6)
+name: Build Athena AX6600 (OpenWrt 25.12.6 Final)
 
 on:
   workflow_dispatch:
@@ -54,12 +54,12 @@ jobs:
           git remote add upstream-main https://github.com/openwrt/openwrt.git
           git fetch --filter=blob:none upstream-main main
 
-          # 1. 直接从 53a8e7b2d4 提取雅典娜设备树文件
+          # 1. 提取雅典娜设备树文件
           git checkout 53a8e7b2d4 -- \
             target/linux/qualcommax/files/arch/arm64/boot/dts/qcom/ipq6010-re-cs-02.dts \
             target/linux/qualcommax/files/arch/arm64/boot/dts/qcom/ipq6010-re-cs.dtsi
 
-          # 2. 精确修改 5 个适配文件（剔除 re-ss-01，加上 factory.bin 与保配置钩子）
+          # 2. 精确修改 5 个适配文件
           python3 - << 'EOF'
           import re
           import subprocess
@@ -77,7 +77,6 @@ jobs:
               assert old_gen in t, "ipq-wifi generate 锚点未找到"
               t = t.replace(old_gen, old_gen + "$(eval $(call generate-ipq-wifi-package,jdcloud_re-cs-02,JDCloud RE-CS-02))\n", 1)
 
-          # 若 v25.12.6 的 ipq-wifi 源日期早于 53a8e7b2d4，则同步其 PKG_SOURCE_* 以确保包含 board-jdcloud_re-cs-02
           upstream_mk = subprocess.check_output(
               ["git", "show", "53a8e7b2d4:package/firmware/ipq-wifi/Makefile"], text=True
           )
@@ -88,7 +87,6 @@ jobs:
               for key in ("PKG_SOURCE_DATE", "PKG_SOURCE_VERSION", "PKG_MIRROR_HASH"):
                   up_val = re.search(rf'^{key}:=.*$', upstream_mk, re.M).group(0)
                   t = re.sub(rf'^{key}:=.*$', up_val, t, count=1, flags=re.M)
-              print("已同步 ipq-wifi 源码版本以确保包含 jdcloud_re-cs-02 无线固件。")
           wifi_mk.write_text(t)
 
           # (B) target/linux/qualcommax/image/ipq60xx.mk
@@ -130,29 +128,22 @@ jobs:
           cal_sh = Path("target/linux/qualcommax/ipq60xx/base-files/etc/hotplug.d/firmware/11-ath11k-caldata")
           t = cal_sh.read_text()
           if "jdcloud,re-cs-02" not in t:
+              # 第 1 处：IPQ6018（2.4G + 5.8G）
               old_cal1 = "\tlinksys,mr7350|\\\n"
-              if old_cal1 in t:
-                  t = t.replace(
-                      old_cal1,
-                      "\tjdcloud,re-cs-02)\n\t\tcaldata_extract_mmc \"0:ART\" 0x1000 0x10000\n\t\t;;\n" + old_cal1,
-                      1,
-                  )
-              else:
-                  old_cal1_alt = "\t\tath11k_set_macflag\n\t\t;;\n"
-                  assert old_cal1_alt in t, "11-ath11k-caldata 第一处锚点未找到"
-                  t = t.replace(
-                      old_cal1_alt,
-                      old_cal1_alt + "\tjdcloud,re-cs-02)\n\t\tcaldata_extract_mmc \"0:ART\" 0x1000 0x10000\n\t\t;;\n",
-                      1,
-                  )
-
-              old_cal2 = "\tlinksys,mr7500)\n"
-              assert old_cal2 in t, "11-ath11k-caldata 第二处锚点未找到"
+              assert old_cal1 in t, "11-ath11k-caldata IPQ6018 锚点未找到"
               t = t.replace(
-                  old_cal2,
-                  "\tjdcloud,re-cs-02)\n\t\tcaldata_extract_mmc \"0:ART\" 0x26800 0x20000\n\t\t;;\n" + old_cal2,
+                  old_cal1,
+                  "\tjdcloud,re-cs-02)\n\t\tcaldata_extract_mmc \"0:ART\" 0x1000 0x10000\n\t\t;;\n" + old_cal1,
                   1,
               )
+              # 第 2 处：精确定位到 QCN9074 分支下（5.2G）
+              t, n2 = re.subn(
+                  r'("ath11k/QCN9074/hw1\.0/cal-pci-0000:01:00\.0\.bin"\)\s*\n\s*case "\$board" in\n)',
+                  r'\1\tjdcloud,re-cs-02)\n\t\tcaldata_extract_mmc "0:ART" 0x26800 0x20000\n\t\t;;\n',
+                  t,
+                  count=1,
+              )
+              assert n2 == 1, "11-ath11k-caldata QCN9074 锚点未找到"
               cal_sh.write_text(t)
 
           # (E) target/linux/qualcommax/ipq60xx/base-files/lib/upgrade/platform.sh
@@ -188,10 +179,9 @@ jobs:
                   "}\n"
               )
           plat_sh.write_text(t)
-          print("全部移植与 factory.bin / platform_copy_config 注入完成！")
           EOF
 
-          git status -s
+          git diff target/linux/qualcommax/ipq60xx/base-files/etc/hotplug.d/firmware/11-ath11k-caldata
 
       - name: Mount build_dir to /mnt
         run: |
@@ -200,12 +190,22 @@ jobs:
           ln -s /mnt/openwrt/build_dir openwrt/build_dir
           df -hT
 
+      - name: Add PassWall feeds
+        run: |
+          cd openwrt
+          echo "src-git passwall_packages https://github.com/Openwrt-Passwall/openwrt-passwall-packages.git;main" >> feeds.conf.default
+          echo "src-git passwall https://github.com/Openwrt-Passwall/openwrt-passwall.git;main" >> feeds.conf.default
+
       - name: Update and install feeds
         run: |
           cd openwrt
           ./scripts/feeds update -a
           ./scripts/feeds install -a
           ./scripts/feeds uninstall luci-app-weechat prosody || true
+
+      - name: Add Argon theme
+        run: |
+          git clone --depth=1 -b master https://github.com/jerrykuku/luci-theme-argon.git openwrt/package/luci-theme-argon
 
       - name: Load custom .config and files
         run: |
@@ -227,7 +227,7 @@ jobs:
             exit 1
           fi
           echo "=== 关键配置核对 ==="
-          grep -E "DEVICE_jdcloud_re-cs-02|kmod-ath11k|ath11k-firmware|ipq-wifi-jdcloud_re-cs-02|luci-app-filemanager|losetup|f2fs-tools|e2fsprogs" .config || true
+          grep -E "DEVICE_jdcloud_re-cs-02|kmod-ath11k|ath11k-firmware|ipq-wifi-jdcloud_re-cs-02|dnsmasq|luci-app-passwall|sing-box|xray-core|luci-theme-argon|luci-app-filemanager|kmod-usb-net-rndis|kmod-usb-net-cdc-ncm|kmod-ipt-nat6|kmod-nft-nat|losetup|f2fs-tools|e2fsprogs" .config || true
 
       - name: Cache toolchain
         uses: stupidloud/cachewrtbuild@main
@@ -271,6 +271,6 @@ jobs:
       - name: Upload firmware artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: Athena-AX6600-25.12.6-Firmware
+          name: Athena-AX6600-25.12.6-Final
           path: upload/
           retention-days: 7
