@@ -200,6 +200,37 @@ jobs:
         run: |
           cd openwrt
           ./scripts/feeds update -a
+
+          # v25.12.6 自带 Go 1.26.9，无法编译 PassWall 新版 Go >= 1.26.11 的组件，从官方 packages 源更新 lang/golang
+          rm -rf feeds/packages/lang/golang /tmp/pkg-go
+          git clone --depth=1 --filter=blob:none --sparse -b openwrt-25.12 https://github.com/openwrt/packages.git /tmp/pkg-go
+          git -C /tmp/pkg-go sparse-checkout set lang/golang
+          if python3 - << 'PYEOF'
+          import re, sys
+          t = open('/tmp/pkg-go/lang/golang/golang/Makefile').read()
+          m_mm = re.search(r'GO_VERSION_MAJOR_MINOR:=(\d+)\.(\d+)', t)
+          m_p = re.search(r'GO_VERSION_PATCH:=(\d+)', t)
+          m_pkg = re.search(r'PKG_VERSION:=(\d+)\.(\d+)(?:\.(\d+))?', t)
+          if m_mm:
+              ver = (int(m_mm.group(1)), int(m_mm.group(2)), int(m_p.group(1)) if m_p else 0)
+          elif m_pkg:
+              ver = (int(m_pkg.group(1)), int(m_pkg.group(2)), int(m_pkg.group(3) or 0))
+          else:
+              ver = (0, 0, 0)
+          print("openwrt-25.12 golang version:", ver)
+          sys.exit(0 if ver >= (1, 26, 11) else 1)
+          PYEOF
+          then
+            cp -rf /tmp/pkg-go/lang/golang feeds/packages/lang/golang
+          else
+            rm -rf /tmp/pkg-go
+            git clone --depth=1 --filter=blob:none --sparse -b master https://github.com/openwrt/packages.git /tmp/pkg-go
+            git -C /tmp/pkg-go sparse-checkout set lang/golang
+            cp -rf /tmp/pkg-go/lang/golang feeds/packages/lang/golang
+          fi
+          rm -rf /tmp/pkg-go
+          grep -E "GO_VERSION_MAJOR_MINOR|GO_VERSION_PATCH|PKG_VERSION" feeds/packages/lang/golang/golang/Makefile || true
+
           ./scripts/feeds install -a
           ./scripts/feeds uninstall luci-app-weechat prosody || true
 
