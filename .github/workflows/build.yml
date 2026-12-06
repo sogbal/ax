@@ -128,7 +128,6 @@ jobs:
           cal_sh = Path("target/linux/qualcommax/ipq60xx/base-files/etc/hotplug.d/firmware/11-ath11k-caldata")
           t = cal_sh.read_text()
           if "jdcloud,re-cs-02" not in t:
-              # 第 1 处：IPQ6018（2.4G + 5.8G）
               old_cal1 = "\tlinksys,mr7350|\\\n"
               assert old_cal1 in t, "11-ath11k-caldata IPQ6018 锚点未找到"
               t = t.replace(
@@ -136,7 +135,6 @@ jobs:
                   "\tjdcloud,re-cs-02)\n\t\tcaldata_extract_mmc \"0:ART\" 0x1000 0x10000\n\t\t;;\n" + old_cal1,
                   1,
               )
-              # 第 2 处：精确定位到 QCN9074 分支下（5.2G）
               t, n2 = re.subn(
                   r'("ath11k/QCN9074/hw1\.0/cal-pci-0000:01:00\.0\.bin"\)\s*\n\s*case "\$board" in\n)',
                   r'\1\tjdcloud,re-cs-02)\n\t\tcaldata_extract_mmc "0:ART" 0x26800 0x20000\n\t\t;;\n',
@@ -181,8 +179,6 @@ jobs:
           plat_sh.write_text(t)
           EOF
 
-          git diff target/linux/qualcommax/ipq60xx/base-files/etc/hotplug.d/firmware/11-ath11k-caldata
-
       - name: Mount build_dir to /mnt
         run: |
           sudo mkdir -p -m 777 /mnt/openwrt/build_dir openwrt/staging_dir
@@ -196,12 +192,12 @@ jobs:
           echo "src-git passwall_packages https://github.com/Openwrt-Passwall/openwrt-passwall-packages.git;main" >> feeds.conf.default
           echo "src-git passwall https://github.com/Openwrt-Passwall/openwrt-passwall.git;main" >> feeds.conf.default
 
-      - name: Update and install feeds
+      - name: Update and install feeds (with Go >= 1.26.11 fix)
         run: |
           cd openwrt
           ./scripts/feeds update -a
 
-          # v25.12.6 自带 Go 1.26.9，无法编译 PassWall 新版 Go >= 1.26.11 的组件，从官方 packages 源更新 lang/golang
+          # 更新 lang/golang，解决 PassWall 组件要求 Go >= 1.26.11 问题
           rm -rf feeds/packages/lang/golang /tmp/pkg-go
           git clone --depth=1 --filter=blob:none --sparse -b openwrt-25.12 https://github.com/openwrt/packages.git /tmp/pkg-go
           git -C /tmp/pkg-go sparse-checkout set lang/golang
@@ -234,9 +230,114 @@ jobs:
           ./scripts/feeds install -a
           ./scripts/feeds uninstall luci-app-weechat prosody || true
 
-      - name: Add Argon theme
+      - name: Add Argon theme & DiskMan
         run: |
           git clone --depth=1 -b master https://github.com/jerrykuku/luci-theme-argon.git openwrt/package/luci-theme-argon
+
+          git clone --depth=1 https://github.com/lisaac/luci-app-diskman.git /tmp/diskman
+          rm -rf openwrt/package/luci-app-diskman
+          if [ -d /tmp/diskman/applications/luci-app-diskman ]; then
+            cp -rf /tmp/diskman/applications/luci-app-diskman openwrt/package/luci-app-diskman
+          else
+            cp -rf /tmp/diskman openwrt/package/luci-app-diskman
+          fi
+          rm -rf /tmp/diskman
+          sed -i 's|../../luci.mk|$(TOPDIR)/feeds/luci/luci.mk|g' openwrt/package/luci-app-diskman/Makefile
+
+      - name: Add native LuCI RamFree (释放内存)
+        run: |
+          mkdir -p openwrt/files/usr/share/luci/menu.d \
+                   openwrt/files/usr/share/rpcd/acl.d \
+                   openwrt/files/usr/libexec/rpcd \
+                   openwrt/files/www/luci-static/resources/view/system
+
+          cat << 'EOF' > openwrt/files/usr/share/luci/menu.d/luci-app-ramfree.json
+          {
+            "admin/system/ramfree": {
+              "title": "释放内存",
+              "order": 85,
+              "action": {
+                "type": "view",
+                "path": "system/ramfree"
+              },
+              "depends": {
+                "acl": [ "luci-app-ramfree" ]
+              }
+            }
+          }
+          EOF
+
+          cat << 'EOF' > openwrt/files/usr/share/rpcd/acl.d/luci-app-ramfree.json
+          {
+            "luci-app-ramfree": {
+              "description": "Grant access to free memory action",
+              "read": {
+                "ubus": {
+                  "luci.ramfree": [ "free" ]
+                }
+              },
+              "write": {
+                "ubus": {
+                  "luci.ramfree": [ "free" ]
+                }
+              }
+            }
+          }
+          EOF
+
+          cat << 'EOF' > openwrt/files/usr/libexec/rpcd/luci.ramfree
+          #!/bin/sh
+          case "$1" in
+            list)
+              echo '{"free":{}}'
+              ;;
+            call)
+              case "$2" in
+                free)
+                  sync
+                  echo 3 > /proc/sys/vm/drop_caches
+                  echo '{"result":0}'
+                  ;;
+              esac
+              ;;
+          esac
+          EOF
+          chmod 755 openwrt/files/usr/libexec/rpcd/luci.ramfree
+
+          cat << 'EOF' > openwrt/files/www/luci-static/resources/view/system/ramfree.js
+          'use strict';
+          'require view';
+          'require rpc';
+          'require ui';
+
+          var callRamFree = rpc.declare({
+            object: 'luci.ramfree',
+            method: 'free',
+            expect: { result: 0 }
+          });
+
+          return view.extend({
+            handleSaveApply: null,
+            handleSave: null,
+            handleReset: null,
+            render: function() {
+              return E('div', { 'class': 'cbi-map' }, [
+                E('h2', {}, '释放内存'),
+                E('div', { 'class': 'cbi-section' }, [
+                  E('p', {}, '点击下方按钮执行 sync 并清理系统页面缓存（drop_caches）。'),
+                  E('button', {
+                    'class': 'cbi-button cbi-button-apply',
+                    'click': ui.createHandlerFn(this, function() {
+                      return callRamFree().then(function() {
+                        ui.addNotification(null, E('p', '内存缓存已释放。'), 'info');
+                      });
+                    })
+                  }, '立即释放内存')
+                ])
+              ]);
+            }
+          });
+          EOF
 
       - name: Load custom .config and files
         run: |
@@ -244,7 +345,7 @@ jobs:
             cp -f "$GITHUB_WORKSPACE/.config" openwrt/.config
           fi
           if [ -d "$GITHUB_WORKSPACE/files" ]; then
-            cp -rf "$GITHUB_WORKSPACE/files" openwrt/files
+            cp -rf "$GITHUB_WORKSPACE/files"/* openwrt/files/
           fi
 
       - name: Defconfig and verify key packages
@@ -258,7 +359,7 @@ jobs:
             exit 1
           fi
           echo "=== 关键配置核对 ==="
-          grep -E "DEVICE_jdcloud_re-cs-02|kmod-ath11k|ath11k-firmware|ipq-wifi-jdcloud_re-cs-02|dnsmasq|luci-app-passwall|sing-box|xray-core|luci-theme-argon|luci-app-filemanager|kmod-usb-net-rndis|kmod-usb-net-cdc-ncm|kmod-ipt-nat6|kmod-nft-nat|losetup|f2fs-tools|e2fsprogs" .config || true
+          grep -E "DEVICE_jdcloud_re-cs-02|kmod-ath11k|ath11k-firmware|ipq-wifi-jdcloud_re-cs-02|dnsmasq|luci-app-passwall|sing-box|xray-core|luci-theme-argon|luci-app-filemanager|luci-app-diskman|block-mount|kmod-usb-net-rndis|kmod-usb-net-cdc-ncm|kmod-ipt-nat6|kmod-nft-nat|losetup|f2fs-tools|e2fsprogs" .config || true
 
       - name: Cache toolchain
         uses: stupidloud/cachewrtbuild@main
